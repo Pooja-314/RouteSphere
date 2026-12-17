@@ -19,7 +19,6 @@ const schema = z.object({
   AI_TIMEOUT_MS: z.coerce.number().default(8000),
   AI_MAX_RETRIES: z.coerce.number().default(2),
   AI_DAILY_REQUEST_LIMIT: z.coerce.number().default(500),
-  QUEUE_ENABLED: z.enum(['true', 'false']).default('true').transform((v) => v === 'true'),
   AUTH_RATE_LIMIT_PER_MIN: z.coerce.number().default(process.env.NODE_ENV === 'test' ? 1000 : 20),
   COOKIE_SECURE: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
 });

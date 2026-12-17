@@ -1,3 +1,459 @@
 openapi: 3.0.3
-info: {title: RouteSphere API, version: 1.0.0}
-paths: {}
+info:
+  title: RouteSphere API
+  version: 1.0.0
+  description: |
+    Primary business API (Express) for RouteSphere — fleet, shipments, dispatch, tracking, delivery proof,
+    maintenance, notifications, analytics, AI copilot and agent workflows.
+
+    **Conventions**
+    - Versioned under `/api/v1`. All bodies are JSON unless stated.
+    - Auth: `Authorization: Bearer <access token>` (15 min). The refresh token is an httpOnly,
+      SameSite=Strict cookie scoped to `/api/v1/auth`; refresh/logout also require `X-Requested-With: routesphere`.
+    - Every response carries `X-Request-Id` (send your own to correlate). Errors use the `Error` envelope.
+    - Lists: `page` (1-based), `pageSize` (≤100), filters per endpoint, `sort=field:asc|desc` from a whitelist.
+    - Idempotency: send `Idempotency-Key` (8–100 chars `[\w.:-]`) on creates. Same key + same body replays the first
+      response with `Idempotent-Replay: true`; same key + different body → `409 IDEMPOTENCY_MISMATCH`.
+      Mandatory for `POST /dispatch/assignments` and `POST /ai/agent/runs`.
+    - Rate limits (per IP unless noted): login 20/min, other auth 120/min, API 300/min, AI 20/min per user.
+      Exceeding returns `429 RATE_LIMITED` with `RateLimit-*` headers.
+    - Resources outside your tenant or role scope return **404** (existence is not revealed).
+    - Routes, ETAs and AI outputs are **estimates**; mock integrations are labelled `isMock`/`provider`.
+servers:
+  - url: http://localhost:4000
+    description: Local (Docker Compose / npm start)
+tags:
+  - { name: Auth }
+  - { name: Shipments }
+  - { name: Fleet }
+  - { name: Drivers }
+  - { name: Warehouses }
+  - { name: Dispatch }
+  - { name: Delivery }
+  - { name: Tracking }
+  - { name: Routes }
+  - { name: Notifications }
+  - { name: Analytics }
+  - { name: AI }
+  - { name: Agent }
+  - { name: Incidents }
+  - { name: Admin }
+  - { name: System }
+security:
+  - bearer: []
+
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer, bearerFormat: JWT }
+  parameters:
+    Id: { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    Page: { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+    PageSize: { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+    IdempotencyKey: { name: Idempotency-Key, in: header, schema: { type: string, pattern: '^[\w.:-]{8,100}$' }, description: Makes retries safe. }
+    RequiredIdempotencyKey: { name: Idempotency-Key, in: header, required: true, schema: { type: string, pattern: '^[\w.:-]{8,100}$' } }
+    RequestId: { name: X-Request-Id, in: header, schema: { type: string }, description: Optional correlation id echoed back. }
+  headers:
+    RequestId: { schema: { type: string }, description: Correlation id for logs and audit. }
+  responses:
+    BadRequest: { description: Validation failed (VALIDATION_ERROR, MALFORMED_JSON, INVALID_REFERENCE), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    Unauthorized: { description: Missing/invalid/expired token (UNAUTHORIZED), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    Forbidden: { description: Authenticated but lacks permission (FORBIDDEN), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    NotFound: { description: Not found or outside your scope (NOT_FOUND), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    Conflict: { description: Business rule conflict (INVALID_TRANSITION, CAPACITY_EXCEEDED, DOUBLE_BOOKING, STALE_VERSION, IDEMPOTENCY_MISMATCH, ...), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    TooMany: { description: Rate limit or AI budget exceeded (RATE_LIMITED, AI_BUDGET_EXCEEDED), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    Unavailable: { description: Dependency unavailable (DEPENDENCY_UNAVAILABLE, AI_DISABLED), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, requestId]
+          properties:
+            code: { type: string, example: CAPACITY_EXCEEDED }
+            message: { type: string, example: Load 1250 kg exceeds vehicle capacity 750 kg }
+            details: { description: Field errors or structured context }
+            requestId: { type: string }
+    PageMeta:
+      type: object
+      properties: { page: { type: integer }, pageSize: { type: integer }, total: { type: integer }, totalPages: { type: integer } }
+    Role: { type: string, enum: [FLEET_ADMIN, DISPATCHER, DRIVER, WAREHOUSE_OPERATOR, CUSTOMER] }
+    ShipmentStatus: { type: string, enum: [CREATED, AT_WAREHOUSE, READY_FOR_DISPATCH, ASSIGNED, IN_TRANSIT, DELIVERED, FAILED_DELIVERY, CANCELLED] }
+    Priority: { type: string, enum: [LOW, NORMAL, HIGH, URGENT] }
+    Session:
+      type: object
+      properties:
+        accessToken: { type: string }
+        expiresIn: { type: integer, example: 900 }
+        user:
+          type: object
+          properties:
+            id: { type: string, format: uuid }
+            name: { type: string }
+            email: { type: string }
+            role: { $ref: '#/components/schemas/Role' }
+            tenantId: { type: string, format: uuid }
+            driverId: { type: string, format: uuid, nullable: true }
+            permissions: { type: array, items: { type: string } }
+    StopInput:
+      type: object
+      required: [type, address]
+      properties:
+        type: { type: string, enum: [PICKUP, DELIVERY] }
+        address: { type: string, minLength: 3, maxLength: 300 }
+        lat: { type: number, minimum: -90, maximum: 90, description: Optional; geocoded by the mock geocoder when omitted }
+        lng: { type: number, minimum: -180, maximum: 180 }
+        windowStart: { type: string, format: date-time }
+        windowEnd: { type: string, format: date-time }
+    ShipmentCreate:
+      type: object
+      required: [description, weightKg, promisedBy, stops]
+      description: PICKUP stops must precede DELIVERY stops; at least one DELIVERY. Customers may omit customerId (defaults to self).
+      properties:
+        customerId: { type: string, format: uuid }
+        originWarehouseId: { type: string, format: uuid }
+        description: { type: string, minLength: 3, maxLength: 500 }
+        weightKg: { type: number, exclusiveMinimum: true, minimum: 0, maximum: 30000 }
+        priority: { $ref: '#/components/schemas/Priority' }
+        promisedBy: { type: string, format: date-time, description: Must be in the future }
+        stops: { type: array, minItems: 1, maxItems: 20, items: { $ref: '#/components/schemas/StopInput' } }
+    Shipment:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        tracking_number: { type: string, example: RS1A2B3CSYN1001 }
+        status: { $ref: '#/components/schemas/ShipmentStatus' }
+        priority: { $ref: '#/components/schemas/Priority' }
+        description: { type: string }
+        weight_kg: { type: number }
+        promised_by: { type: string, format: date-time }
+        is_delayed: { type: boolean }
+        assignment_id: { type: string, format: uuid, nullable: true }
+        version: { type: integer, description: Optimistic concurrency token }
+        created_at: { type: string, format: date-time }
+    Vehicle:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        plate: { type: string }
+        model: { type: string }
+        vehicle_type: { type: string, enum: [VAN, TRUCK, BIKE, PICKUP] }
+        capacity_kg: { type: number }
+        status: { type: string, enum: [AVAILABLE, IN_USE, MAINTENANCE, RETIRED] }
+        odometer_km: { type: number }
+    Assignment:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        driver_id: { type: string, format: uuid }
+        vehicle_id: { type: string, format: uuid }
+        status: { type: string, enum: [ASSIGNED, IN_PROGRESS, COMPLETED, CANCELLED] }
+        total_weight_kg: { type: number }
+        shipmentIds: { type: array, items: { type: string, format: uuid } }
+    GpsEventInput:
+      type: object
+      required: [eventId, lat, lng, eventTime]
+      properties:
+        eventId: { type: string, minLength: 8, maxLength: 100, description: Device-generated idempotency key }
+        lat: { type: number }
+        lng: { type: number }
+        speedKmh: { type: number, minimum: 0 }
+        heading: { type: number, minimum: 0, maximum: 360 }
+        eventTime: { type: string, format: date-time, description: Must include a timezone offset }
+    RoutePlan:
+      type: object
+      properties:
+        algorithm: { type: string, example: insertion+2opt }
+        isEstimated: { type: boolean, example: true }
+        fallback: { type: boolean, description: True when the degraded in-API planner was used }
+        routes:
+          type: array
+          items:
+            type: object
+            properties:
+              vehicleId: { type: string }
+              totalDistanceKm: { type: number }
+              totalDurationMin: { type: number }
+              loadKg: { type: number }
+              sequence: { type: array, items: { type: object, properties: { stopId: { type: string }, lat: { type: number }, lng: { type: number }, eta: { type: string, format: date-time }, distanceFromPrevKm: { type: number } } } }
+              geometry: { type: array, items: { type: array, items: { type: number } } }
+        unassigned: { type: array, items: { type: object, properties: { stopId: { type: string }, reason: { type: string, enum: [CAPACITY, TIME_WINDOW] } } } }
+        warnings: { type: array, items: { type: string } }
+        routePlanId: { type: string, format: uuid }
+    CopilotAnswer:
+      type: object
+      properties:
+        answer: { type: string }
+        citations: { type: array, items: { type: string, example: 'shipment:RS1A2B3C' }, description: Only ids present in the authorised context survive validation }
+        sources: { type: array, items: { type: object, properties: { id: { type: string }, title: { type: string }, sourceRef: { type: string, nullable: true } } } }
+        suggestions: { type: array, items: { type: string }, description: Recommendations to verify — never confirmed facts }
+        confidence: { type: string, enum: [high, medium, low] }
+        grounded: { type: boolean }
+        invalidCitations: { type: integer }
+        intent: { type: string }
+        retrievalMode: { type: string, enum: [vector, keyword] }
+        provider: { type: string }
+        model: { type: string }
+        promptVersion: { type: string }
+        fallback: { type: boolean }
+        degraded: { type: boolean, description: Provider chain failed; answer lists raw authorised records }
+        blocked: { type: boolean, description: Prompt-injection guard refused the request }
+        conversationId: { type: string, format: uuid }
+        messageId: { type: string, format: uuid }
+        status: { type: string, enum: [SUCCESS, FALLBACK, FAILED, BLOCKED] }
+    AgentRun:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        goal: { type: string }
+        goal_type: { type: string, enum: [DISPATCH_READY, DELAY_ANALYSIS, DAILY_REPORT] }
+        status: { type: string, enum: [RUNNING, AWAITING_APPROVAL, COMPLETED, FAILED, ESCALATED, REJECTED] }
+        current_node: { type: string }
+        steps: { type: integer, maximum: 15 }
+        state: { type: object, description: Typed workflow state (plan, proposal, validation, approval, execution, verification, outcome) }
+        error: { type: string, nullable: true }
+
+paths:
+  /health:
+    get: { tags: [System], security: [], summary: Liveness, responses: { '200': { description: OK } } }
+  /ready:
+    get: { tags: [System], security: [], summary: Readiness (database required; Redis reported as degraded), responses: { '200': { description: ready or degraded }, '503': { description: not_ready } } }
+  /api/v1/health:
+    get: { tags: [System], security: [], summary: Liveness (same as /health), responses: { '200': { description: OK } } }
+  /api/v1/ready:
+    get: { tags: [System], security: [], summary: Readiness (same as /ready), responses: { '200': { description: ready or degraded }, '503': { description: not_ready } } }
+  /api/v1/metrics:
+    get: { tags: [System], summary: HTTP latency, queue, outbox and dead-letter metrics (settings:manage), responses: { '200': { description: OK }, '403': { $ref: '#/components/responses/Forbidden' } } }
+  /api/v1/jobs/replay-dead:
+    post: { tags: [System], summary: Re-enqueue dead-lettered notification jobs (settings:manage), responses: { '200': { description: '{ data: { replayed } }' } } }
+
+  /api/v1/auth/login:
+    post:
+      tags: [Auth]
+      security: []
+      summary: Exchange credentials for an access token and refresh cookie
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [email, password], properties: { email: { type: string, format: email }, password: { type: string } } }, example: { email: dispatcher@routesphere.dev, password: Demo@12345 } } } }
+      responses:
+        '200': { description: Session; sets `rs_refresh` cookie, headers: { X-Request-Id: { $ref: '#/components/headers/RequestId' } }, content: { application/json: { schema: { $ref: '#/components/schemas/Session' } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/TooMany' }
+  /api/v1/auth/refresh:
+    post:
+      tags: [Auth]
+      security: []
+      summary: Rotate the refresh token (reuse of a rotated token revokes the whole family)
+      parameters: [{ name: X-Requested-With, in: header, required: true, schema: { type: string, enum: [routesphere] } }]
+      responses: { '200': { description: New session, content: { application/json: { schema: { $ref: '#/components/schemas/Session' } } } }, '401': { $ref: '#/components/responses/Unauthorized' } }
+  /api/v1/auth/logout:
+    post: { tags: [Auth], security: [], summary: Revoke the current refresh-token family, parameters: [{ name: X-Requested-With, in: header, required: true, schema: { type: string } }], responses: { '204': { description: Logged out } } }
+  /api/v1/auth/logout-all:
+    post: { tags: [Auth], summary: Revoke every session of the current user, responses: { '204': { description: Done } } }
+  /api/v1/auth/me:
+    get: { tags: [Auth], summary: Current user and permissions, responses: { '200': { description: OK }, '401': { $ref: '#/components/responses/Unauthorized' } } }
+
+  /api/v1/shipments:
+    get:
+      tags: [Shipments]
+      summary: List shipments (customers see their own; drivers see their assignments)
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - { name: status, in: query, schema: { $ref: '#/components/schemas/ShipmentStatus' } }
+        - { name: priority, in: query, schema: { $ref: '#/components/schemas/Priority' } }
+        - { name: delayed, in: query, schema: { type: string, enum: ['true', 'false'] } }
+        - { name: q, in: query, schema: { type: string, maxLength: 100 }, description: Tracking number or description contains }
+        - { name: sort, in: query, schema: { type: string, example: 'promisedBy:asc' }, description: 'createdAt | promisedBy | priority | weightKg, :asc or :desc' }
+      responses:
+        '200': { description: Page of shipments, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: '#/components/schemas/Shipment' } }, meta: { $ref: '#/components/schemas/PageMeta' } } } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+    post:
+      tags: [Shipments]
+      summary: Create a shipment (shipment:create)
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ShipmentCreate' } } } }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/Shipment' } } } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/v1/shipments/{id}:
+    get: { tags: [Shipments], summary: Shipment detail with stops, status history, assignment, proof metadata and scans, parameters: [{ $ref: '#/components/parameters/Id' }], responses: { '200': { description: OK }, '404': { $ref: '#/components/responses/NotFound' } } }
+  /api/v1/shipments/{id}/status:
+    patch:
+      tags: [Shipments]
+      summary: Change status through the state machine (role-limited targets; DELIVERED needs proof, ASSIGNED needs dispatch)
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [status], properties: { status: { $ref: '#/components/schemas/ShipmentStatus' }, reason: { type: string }, version: { type: integer, description: Optimistic concurrency check } } } } } }
+      responses: { '200': { description: Updated }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '409': { $ref: '#/components/responses/Conflict' } }
+  /api/v1/shipments/{id}/cancel:
+    post: { tags: [Shipments], summary: Cancel (shipment:cancel), parameters: [{ $ref: '#/components/parameters/Id' }], requestBody: { required: true, content: { application/json: { schema: { type: object, required: [reason], properties: { reason: { type: string, minLength: 3 } } } } } }, responses: { '200': { description: Cancelled }, '409': { $ref: '#/components/responses/Conflict' } } }
+  /api/v1/shipments/{id}/label:
+    get: { tags: [Shipments], summary: Shipping label from the MOCK label service (ZPL + SVG barcode, isMock=true), parameters: [{ $ref: '#/components/parameters/Id' }], responses: { '200': { description: Label } } }
+  /api/v1/shipments/track/{trackingNumber}:
+    get: { tags: [Shipments], summary: Resolve a tracking number within your scope, parameters: [{ name: trackingNumber, in: path, required: true, schema: { type: string } }], responses: { '200': { description: '{ data: { id } }' }, '404': { $ref: '#/components/responses/NotFound' } } }
+
+  /api/v1/fleet/vehicles:
+    get: { tags: [Fleet], summary: List vehicles, parameters: [{ $ref: '#/components/parameters/Page' }, { $ref: '#/components/parameters/PageSize' }, { name: status, in: query, schema: { type: string, enum: [AVAILABLE, IN_USE, MAINTENANCE, RETIRED] } }, { name: q, in: query, schema: { type: string } }, { name: sort, in: query, schema: { type: string } }], responses: { '200': { description: Page of vehicles } } }
+    post: { tags: [Fleet], summary: Register a vehicle (fleet:manage), requestBody: { required: true, content: { application/json: { schema: { type: object, required: [plate, model, vehicleType, capacityKg], properties: { plate: { type: string }, model: { type: string }, vehicleType: { type: string, enum: [VAN, TRUCK, BIKE, PICKUP] }, capacityKg: { type: number }, fuelType: { type: string }, odometerKm: { type: number } } } } } }, responses: { '201': { description: Created, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/Vehicle' } } } } } }, '409': { $ref: '#/components/responses/Conflict' } } }
+  /api/v1/fleet/vehicles/{id}:
+    get: { tags: [Fleet], summary: Vehicle with fuel, maintenance and assignment history, parameters: [{ $ref: '#/components/parameters/Id' }], responses: { '200': { description: OK }, '404': { $ref: '#/components/responses/NotFound' } } }
+    patch: { tags: [Fleet], summary: Update model/capacity/status (not while IN_USE), parameters: [{ $ref: '#/components/parameters/Id' }], responses: { '200': { description: Updated }, '409': { $ref: '#/components/responses/Conflict' } } }
+  /api/v1/fleet/vehicles/{id}/fuel:
+    post: { tags: [Fleet], summary: Record fuel (odometer cannot decrease), parameters: [{ $ref: '#/components/parameters/Id' }], requestBody: { content: { application/json: { schema: { type: object, properties: { liters: { type: number }, cost: { type: number }, odometerKm: { type: number } } } } } }, responses: { '201': { description: Recorded }, '409': { $ref: '#/components/responses/Conflict' } } }
+  /api/v1/fleet/maintenance:
+    get: { tags: [Fleet], summary: Maintenance records, parameters: [{ $ref: '#/components/parameters/Page' }, { $ref: '#/components/parameters/PageSize' }, { name: status, in: query, schema: { type: string } }], responses: { '200': { description: Page } } }
+    post: { tags: [Fleet], summary: Schedule maintenance (maintenance:manage), requestBody: { content: { application/json: { schema: { type: object, required: [vehicleId, maintenanceType, description, scheduledFor], properties: { vehicleId: { type: string, format: uuid }, maintenanceType: { type: string, enum: [SERVICE, REPAIR, INSPECTION, TYRES] }, description: { type: string }, scheduledFor: { type: string, format: date } } } } } }, responses: { '201': { description: Scheduled } } }
+  /api/v1/fleet/maintenance/{id}:
+    patch: { tags: [Fleet], summary: Start/complete/cancel; IN_PROGRESS puts the vehicle into MAINTENANCE, parameters: [{ $ref: '#/components/parameters/Id' }], requestBody: { content: { application/json: { schema: { type: object, properties: { status: { type: string, enum: [IN_PROGRESS, COMPLETED, CANCELLED] }, cost: { type: number } } } } } }, responses: { '200': { description: Updated }, '409': { $ref: '#/components/responses/Conflict' } } }
+
+  /api/v1/drivers:
+    get: { tags: [Drivers], summary: Drivers with workload (phone/licence masked for non-admins), parameters: [{ $ref: '#/components/parameters/Page' }, { $ref: '#/components/parameters/PageSize' }, { name: status, in: query, schema: { type: string } }, { name: q, in: query, schema: { type: string } }], responses: { '200': { description: Page } } }
+    post: { tags: [Drivers], summary: Create driver (driver:manage; licence must be unexpired), requestBody: { content: { application/json: { schema: { type: object, properties: { name: { type: string }, phone: { type: string }, licenseNumber: { type: string }, licenseExpiry: { type: string, format: date } } } } } }, responses: { '201': { description: Created } } }
+  /api/v1/drivers/{id}:
+    get: { tags: [Drivers], summary: Driver with assignment history, parameters: [{ $ref: '#/components/parameters/Id' }], responses: { '200': { description: OK } } }
+    patch: { tags: [Drivers], summary: Set AVAILABLE/OFF_DUTY (not during an active assignment), parameters: [{ $ref: '#/components/parameters/Id' }], responses: { '200': { description: Updated } } }
+
+  /api/v1/warehouses:
+    get: { tags: [Warehouses], summary: Warehouses with queue counts, responses: { '200': { description: OK } } }
+    post: { tags: [Warehouses], summary: Register warehouse (warehouse:manage), responses: { '201': { description: Created } } }
+  /api/v1/warehouses/{id}/activity:
+    get: { tags: [Warehouses], summary: Recent scans and dispatch-preparation queue, parameters: [{ $ref: '#/components/parameters/Id' }], responses: { '200': { description: OK } } }
+  /api/v1/warehouses/{id}/scans:
+    post:
+      tags: [Warehouses]
+      summary: Simulated barcode scan — INTAKE (CREATED→AT_WAREHOUSE), SORTED (→READY_FOR_DISPATCH), LOADED (ASSIGNED only). Rescans are no-ops.
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      requestBody: { content: { application/json: { schema: { type: object, required: [barcode, scanType], properties: { barcode: { type: string }, scanType: { type: string, enum: [INTAKE, SORTED, LOADED] } } } } } }
+      responses: { '201': { description: Scanned }, '200': { description: Duplicate scan (no change) }, '409': { $ref: '#/components/responses/Conflict' } }
+
+  /api/v1/dispatch/board:
+    get: { tags: [Dispatch], summary: Ready shipments, available drivers and vehicles, responses: { '200': { description: OK } } }
+  /api/v1/dispatch/assignments:
+    get: { tags: [Dispatch], summary: Assignments (drivers see their own), parameters: [{ $ref: '#/components/parameters/Page' }, { $ref: '#/components/parameters/PageSize' }, { name: status, in: query, schema: { type: string } }], responses: { '200': { description: Page } } }
+    post:
+      tags: [Dispatch]
+      summary: Assign shipments to a driver + vehicle atomically
+      description: Validates tenant, driver availability and licence, vehicle availability, shipment readiness and capacity inside one transaction with row locks; partial unique indexes block double booking under concurrency.
+      parameters: [{ $ref: '#/components/parameters/RequiredIdempotencyKey' }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [driverId, vehicleId, shipmentIds], properties: { driverId: { type: string, format: uuid }, vehicleId: { type: string, format: uuid }, shipmentIds: { type: array, items: { type: string, format: uuid }, minItems: 1, maxItems: 50 } } } } } }
+      responses:
+        '201': { description: Assignment, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/Assignment' } } } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/v1/dispatch/assignments/{id}:
+    get: { tags: [Dispatch], summary: Assignment with shipments, history and latest route plan, parameters: [{ $ref: '#/components/parameters/Id' }], responses: { '200': { description: OK } } }
+  /api/v1/dispatch/assignments/{id}/cancel:
+    post: { tags: [Dispatch], summary: Cancel; releases driver, vehicle and shipments (blocked if any shipment is IN_TRANSIT), parameters: [{ $ref: '#/components/parameters/Id' }], responses: { '200': { description: Cancelled }, '409': { $ref: '#/components/responses/Conflict' } } }
+
+  /api/v1/deliveries/{shipmentId}:
+    post:
+      tags: [Delivery]
+      summary: Complete delivery with proof (multipart). File content is sniffed — JPEG/PNG/PDF only, ≤5 MB.
+      parameters: [{ name: shipmentId, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody: { required: true, content: { multipart/form-data: { schema: { type: object, required: [recipientName, proof], properties: { recipientName: { type: string }, notes: { type: string }, proof: { type: string, format: binary } } } } } }
+      responses: { '201': { description: Delivered }, '400': { $ref: '#/components/responses/BadRequest' }, '409': { $ref: '#/components/responses/Conflict' }, '413': { description: FILE_TOO_LARGE }, '415': { description: UNSUPPORTED_FILE } }
+  /api/v1/deliveries/{shipmentId}/proof:
+    get: { tags: [Delivery], summary: Download proof file (scoped; served with nosniff and a sandboxing CSP), parameters: [{ name: shipmentId, in: path, required: true, schema: { type: string } }], responses: { '200': { description: File }, '404': { $ref: '#/components/responses/NotFound' } } }
+
+  /api/v1/tracking/positions:
+    get: { tags: [Tracking], summary: Latest projected positions (drivers see only their vehicle; customers/warehouse forbidden), responses: { '200': { description: OK }, '403': { $ref: '#/components/responses/Forbidden' }, '503': { $ref: '#/components/responses/Unavailable' } } }
+  /api/v1/tracking/shipments/{id}:
+    get: { tags: [Tracking], summary: Shipment live view — coarse (~100 m) position for customers, ETA estimate; degrades gracefully, parameters: [{ $ref: '#/components/parameters/Id' }], responses: { '200': { description: OK } } }
+  /api/v1/tracking/vehicles/{id}/history:
+    get: { tags: [Tracking], summary: Raw GPS history (tracking:history; access is audit-logged), parameters: [{ $ref: '#/components/parameters/Id' }, { name: hours, in: query, schema: { type: integer, maximum: 72 } }, { name: includeSuspect, in: query, schema: { type: string, enum: ['true', 'false'] } }], responses: { '200': { description: Events ordered by (event_time, event_id) } } }
+  /api/v1/tracking/fleet-report:
+    get: { tags: [Tracking], summary: Aggregated fleet GPS quality report, responses: { '200': { description: OK } } }
+  /api/v1/tracking/events:
+    post: { tags: [Tracking], summary: Driver app GPS upload for the driver's active vehicle, requestBody: { content: { application/json: { schema: { type: object, properties: { events: { type: array, items: { $ref: '#/components/schemas/GpsEventInput' } } } } } } }, responses: { '202': { description: Per-event results (accepted, duplicate, late, quarantined, rejected) }, '403': { $ref: '#/components/responses/Forbidden' } } }
+
+  /api/v1/routes/optimize:
+    post:
+      tags: [Routes]
+      summary: Multi-stop optimisation via the routing service (falls back to a single-vehicle nearest-neighbour planner)
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [shipmentIds, vehicleIds, depotWarehouseId], properties: { shipmentIds: { type: array, items: { type: string, format: uuid } }, vehicleIds: { type: array, items: { type: string, format: uuid } }, depotWarehouseId: { type: string, format: uuid }, objective: { type: string, enum: [distance, time] }, assignmentId: { type: string, format: uuid, description: Persist the plan for this assignment } } } } } }
+      responses: { '200': { description: Plan, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/RoutePlan' } } } } } }, '404': { $ref: '#/components/responses/NotFound' }, '422': { description: UPSTREAM_REJECTED } }
+  /api/v1/routes/compare:
+    post: { tags: [Routes], summary: Dijkstra vs A* on the synthetic network, responses: { '200': { description: Comparison } } }
+  /api/v1/routes/plans:
+    get: { tags: [Routes], summary: Saved route plans, responses: { '200': { description: OK } } }
+
+  /api/v1/notifications:
+    get: { tags: [Notifications], summary: Own notifications with unread count, parameters: [{ $ref: '#/components/parameters/Page' }, { $ref: '#/components/parameters/PageSize' }], responses: { '200': { description: OK } } }
+  /api/v1/notifications/{id}/read:
+    post: { tags: [Notifications], parameters: [{ $ref: '#/components/parameters/Id' }], responses: { '200': { description: OK }, '404': { $ref: '#/components/responses/NotFound' } } }
+  /api/v1/notifications/read-all:
+    post: { tags: [Notifications], responses: { '204': { description: Done } } }
+
+  /api/v1/analytics/overview:
+    get: { tags: [Analytics], summary: KPIs, status breakdown, 14-day throughput, utilisation, driver workload, responses: { '200': { description: OK } } }
+  /api/v1/analytics/ai-usage:
+    get: { tags: [Analytics], summary: AI requests, failures, latency, tokens, cost estimate, tool outcomes (24h), responses: { '200': { description: OK } } }
+
+  /api/v1/ai/chat:
+    post:
+      tags: [AI]
+      summary: Grounded copilot answer (ai:use; dispatcher and admin)
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [question], properties: { question: { type: string, maxLength: 1000 }, conversationId: { type: string, format: uuid } } }, example: { question: Which shipments are delayed and why? } } } }
+      responses: { '200': { description: Answer, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/CopilotAnswer' } } } } } }, '403': { $ref: '#/components/responses/Forbidden' }, '429': { $ref: '#/components/responses/TooMany' }, '503': { $ref: '#/components/responses/Unavailable' } }
+  /api/v1/ai/chat/stream:
+    post: { tags: [AI], summary: 'Same as /ai/chat over Server-Sent Events: status → token* → done | error. Closing the connection cancels.', responses: { '200': { description: text/event-stream } } }
+  /api/v1/ai/conversations:
+    get: { tags: [AI], summary: Own conversations, responses: { '200': { description: OK } } }
+  /api/v1/ai/conversations/{id}:
+    get: { tags: [AI], parameters: [{ $ref: '#/components/parameters/Id' }], responses: { '200': { description: Messages } } }
+  /api/v1/ai/messages/{id}/feedback:
+    post: { tags: [AI], summary: Thumbs up/down with optional correction, parameters: [{ $ref: '#/components/parameters/Id' }], requestBody: { content: { application/json: { schema: { type: object, properties: { feedback: { type: integer, enum: [1, -1] }, correction: { type: string } } } } } }, responses: { '200': { description: OK } } }
+  /api/v1/ai/documents:
+    get: { tags: [AI], summary: Knowledge documents (ai:manage), responses: { '200': { description: OK } } }
+    post: { tags: [AI], summary: Ingest/re-index a document through the Python knowledge pipeline, requestBody: { content: { application/json: { schema: { type: object, required: [title, sourceRef, content, accessRoles], properties: { title: { type: string }, sourceRef: { type: string }, content: { type: string }, accessRoles: { type: array, items: { $ref: '#/components/schemas/Role' } } } } } } }, responses: { '201': { description: 'status: created | unchanged | reindexed' } } }
+  /api/v1/ai/documents/{id}/revoke:
+    post: { tags: [AI], summary: Revoke (excluded from retrieval immediately), parameters: [{ $ref: '#/components/parameters/Id' }], responses: { '200': { description: OK } } }
+  /api/v1/ai/documents/{id}/delete:
+    post: { tags: [AI], summary: Soft delete (excluded from retrieval), parameters: [{ $ref: '#/components/parameters/Id' }], responses: { '200': { description: OK } } }
+  /api/v1/ai/search:
+    get: { tags: [AI], summary: Debug role/tenant-filtered retrieval, parameters: [{ name: q, in: query, required: true, schema: { type: string } }], responses: { '200': { description: Chunks } } }
+
+  /api/v1/ai/agent/runs:
+    get: { tags: [Agent], summary: Agent runs in your tenant, responses: { '200': { description: OK } } }
+    post:
+      tags: [Agent]
+      summary: Start a bounded agent workflow (agent:run). Consequential actions pause at AWAITING_APPROVAL.
+      parameters: [{ $ref: '#/components/parameters/RequiredIdempotencyKey' }]
+      requestBody: { content: { application/json: { schema: { type: object, required: [goal], properties: { goal: { type: string }, goalType: { type: string, enum: [DISPATCH_READY, DELAY_ANALYSIS, DAILY_REPORT] } } } } } }
+      responses: { '201': { description: Run, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/AgentRun' } } } } } }, '200': { description: Replayed run (same Idempotency-Key) }, '400': { $ref: '#/components/responses/BadRequest' }, '403': { $ref: '#/components/responses/Forbidden' } }
+  /api/v1/ai/agent/runs/{id}:
+    get: { tags: [Agent], summary: Run with checkpoints, tool-call audit and approvals, parameters: [{ $ref: '#/components/parameters/Id' }], responses: { '200': { description: OK } } }
+  /api/v1/ai/agent/runs/{id}/decision:
+    post: { tags: [Agent], summary: Human approval (agent:approve). Recorded once; repeats are no-ops., parameters: [{ $ref: '#/components/parameters/Id' }], requestBody: { content: { application/json: { schema: { type: object, required: [decision], properties: { decision: { type: string, enum: [APPROVED, REJECTED] }, reason: { type: string } } } } } }, responses: { '200': { description: Updated run } } }
+
+  /api/v1/incidents/scenarios:
+    get: { tags: [Incidents], summary: Available fault-injection scenarios, responses: { '200': { description: OK } } }
+  /api/v1/incidents:
+    get: { tags: [Incidents], summary: Incidents, responses: { '200': { description: OK } } }
+  /api/v1/incidents/simulate:
+    post: { tags: [Incidents], summary: Inject a controlled fault (incident:manage), requestBody: { content: { application/json: { schema: { type: object, properties: { scenario: { type: string, enum: [gps_incorrect_position, gps_delayed_ingestion, route_calculation_failure, queue_backlog, notification_outage, ai_provider_outage, unsafe_agent_action] } } } } } }, responses: { '201': { description: Incident opened } } }
+  /api/v1/incidents/{id}:
+    get: { tags: [Incidents], summary: Incident with live evidence, parameters: [{ $ref: '#/components/parameters/Id' }], responses: { '200': { description: OK } } }
+  /api/v1/incidents/{id}/contain:
+    post: { tags: [Incidents], parameters: [{ $ref: '#/components/parameters/Id' }], responses: { '200': { description: CONTAINED } } }
+  /api/v1/incidents/{id}/resolve:
+    post: { tags: [Incidents], parameters: [{ $ref: '#/components/parameters/Id' }], requestBody: { content: { application/json: { schema: { type: object, properties: { rootCause: { type: string, minLength: 10 } } } } } }, responses: { '200': { description: RESOLVED } } }
+
+  /api/v1/admin/users:
+    get: { tags: [Admin], parameters: [{ $ref: '#/components/parameters/Page' }, { $ref: '#/components/parameters/PageSize' }, { name: role, in: query, schema: { $ref: '#/components/schemas/Role' } }], responses: { '200': { description: OK } } }
+    post: { tags: [Admin], summary: Create user (password ≥10 chars with uppercase and digit), responses: { '201': { description: Created } } }
+  /api/v1/admin/users/{id}:
+    patch: { tags: [Admin], summary: Activate/deactivate or change role (revokes sessions), parameters: [{ $ref: '#/components/parameters/Id' }], responses: { '200': { description: OK } } }
+  /api/v1/admin/customers:
+    get: { tags: [Admin], summary: Customer names for shipment creation (shipment:create), responses: { '200': { description: OK } } }
+  /api/v1/admin/permissions:
+    get: { tags: [Admin], summary: RBAC matrix, responses: { '200': { description: OK } } }
+  /api/v1/admin/flags:
+    get: { tags: [Admin], summary: Feature flags (settings:manage), responses: { '200': { description: OK } } }
+  /api/v1/admin/flags/{key}:
+    put: { tags: [Admin], parameters: [{ name: key, in: path, required: true, schema: { type: string } }], requestBody: { content: { application/json: { schema: { type: object, properties: { enabled: { type: boolean } } } } } }, responses: { '200': { description: OK } } }
+  /api/v1/admin/audit:
+    get: { tags: [Admin], summary: Audit log (audit:read), parameters: [{ $ref: '#/components/parameters/Page' }, { $ref: '#/components/parameters/PageSize' }], responses: { '200': { description: OK } } }
