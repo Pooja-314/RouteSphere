@@ -1,0 +1,10 @@
+[tool.ruff]
+line-length = 180
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["B008", "B905", "UP017", "E501"]  # B008: FastAPI Depends()/Query() idiom
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
