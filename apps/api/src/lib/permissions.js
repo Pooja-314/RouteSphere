@@ -1,0 +1,41 @@
+// Seed definition of the RBAC matrix. At runtime the matrix is read from role_permissions.
+export const PERMISSIONS = {
+  'shipment:read': 'View shipments (scoped by role)',
+  'shipment:create': 'Create shipments',
+  'shipment:update': 'Change shipment status',
+  'shipment:cancel': 'Cancel shipments',
+  'fleet:read': 'View vehicles',
+  'fleet:manage': 'Register and edit vehicles, fuel records',
+  'driver:read': 'View drivers',
+  'driver:manage': 'Create and edit drivers',
+  'warehouse:read': 'View warehouses',
+  'warehouse:operate': 'Scan packages and prepare dispatch',
+  'warehouse:manage': 'Register warehouses',
+  'dispatch:read': 'View assignments (scoped by role)',
+  'dispatch:assign': 'Create and cancel assignments',
+  'route:plan': 'Run route optimization',
+  'tracking:read': 'View latest positions (scoped by role)',
+  'tracking:history': 'View raw GPS history (sensitive)',
+  'delivery:complete': 'Complete deliveries with proof',
+  'maintenance:read': 'View maintenance records',
+  'maintenance:manage': 'Schedule and complete maintenance',
+  'notification:read': 'Read own notifications',
+  'analytics:read': 'View operational analytics',
+  'ai:use': 'Use the AI logistics copilot',
+  'ai:manage': 'Ingest and revoke knowledge documents',
+  'agent:run': 'Start agent workflows',
+  'agent:approve': 'Approve or reject agent actions',
+  'incident:manage': 'Run incident simulations and manage incidents',
+  'user:manage': 'Manage users and permissions',
+  'settings:manage': 'Manage feature flags and settings',
+  'audit:read': 'Read audit logs',
+};
+
+const all = Object.keys(PERMISSIONS);
+export const ROLE_PERMISSIONS = {
+  FLEET_ADMIN: all,
+  DISPATCHER: ['shipment:read', 'shipment:create', 'shipment:update', 'shipment:cancel', 'fleet:read', 'driver:read', 'warehouse:read', 'dispatch:read', 'dispatch:assign', 'route:plan', 'tracking:read', 'tracking:history', 'maintenance:read', 'notification:read', 'analytics:read', 'ai:use', 'agent:run', 'agent:approve'],
+  DRIVER: ['shipment:read', 'shipment:update', 'dispatch:read', 'tracking:read', 'delivery:complete', 'notification:read'],
+  WAREHOUSE_OPERATOR: ['shipment:read', 'shipment:create', 'fleet:read', 'warehouse:read', 'warehouse:operate', 'notification:read'],
+  CUSTOMER: ['shipment:read', 'shipment:create', 'tracking:read', 'notification:read'],
+};
