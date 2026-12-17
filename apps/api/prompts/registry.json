@@ -1,0 +1,5 @@
+{
+  "_comment": "Active prompt versions. Roll back by pointing a prompt at an earlier version (or set AI_PROMPT_<NAME>=vN) and redeploy.",
+  "copilot": "v2",
+  "agent-summary": "v1"
+}

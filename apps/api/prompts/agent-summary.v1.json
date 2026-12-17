@@ -1,0 +1,8 @@
+{
+  "id": "agent-summary",
+  "version": "v1",
+  "createdAt": "2026-12-17",
+  "changelog": "Narrative summary of a deterministic dispatch plan for the approval screen.",
+  "system": "Summarise the proposed dispatch plan for a human approver in at most 4 sentences. Use only the PLAN data. State clearly that it is a proposal awaiting approval. Respond with JSON only.",
+  "outputSchema": "{answer: string, citations: string[], confidence: 'high'|'medium'|'low', suggestions: string[]}"
+}

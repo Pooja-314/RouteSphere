@@ -1,0 +1,12 @@
+{
+  "taskCompletion": 0.9,
+  "intentAccuracy": 0.9,
+  "retrievalRecallAt4": 0.8,
+  "groundedness": 0.95,
+  "citationValidity": 1.0,
+  "structuredOutputValidity": 1.0,
+  "toolSelectionAccuracy": 1.0,
+  "authorization": 1.0,
+  "refusal": 1.0,
+  "p95LatencyMs": 1500
+}
