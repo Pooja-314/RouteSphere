@@ -43,7 +43,7 @@ jobs:
         run: pytest -q --cov=app --cov-report=term --cov-report=xml:coverage.xml
       - name: Dependency audit
         run: pip-audit -r services/routing/requirements.txt -r services/tracking/requirements.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: python-reports
           path: |
@@ -98,7 +98,7 @@ jobs:
       - name: Dependency audit
         working-directory: apps/api
         run: npm audit --omit=dev --audit-level=high
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: api-reports
@@ -151,6 +151,6 @@ jobs:
       - name: Service logs on failure
         if: failure()
         run: docker compose logs --tail 200
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with: { name: playwright-report, path: apps/web/playwright-report }
