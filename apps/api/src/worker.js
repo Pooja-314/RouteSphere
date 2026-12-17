@@ -4,13 +4,13 @@ import { flag } from './lib/flags.js';
 import { logger } from './lib/logger.js';
 import { redis } from './lib/redis.js';
 import { detectDelays, markDead, relayOutbox, sendNotification, sweepPending } from './jobs/processors.js';
-import { notificationQueue } from './jobs/queues.js';
+import { notificationQueue, queuePrefix } from './jobs/queues.js';
 
 export const enqueue = (id, suffix = '') => notificationQueue().add('send', { notificationId: id }, { jobId: suffix ? `${id}:${suffix}` : id });
 
 let worker, timer;
 export function startWorker() {
-worker = new Worker('notifications', async (job) => sendNotification(job.data.notificationId), { connection: redis(), concurrency: 5 });
+worker = new Worker('notifications', async (job) => sendNotification(job.data.notificationId), { connection: redis(), prefix: queuePrefix(), concurrency: 5 });
   worker.on('failed', async (job, err) => {
   logger.warn({ jobId: job?.id, attempts: job?.attemptsMade, err: err.message }, 'notification job failed');
   if (job && job.attemptsMade >= (job.opts.attempts ?? 1)) await markDead('notifications', job.id, job.name, job.attemptsMade, err.message, job.data).catch(() => {});

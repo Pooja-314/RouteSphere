@@ -4,14 +4,14 @@ import { Plus, Trash2 } from 'lucide-react';
 import { useFieldArray, useForm } from 'react-hook-form';
 import { Button } from '@/components/ui/button';
 import { FieldError, Input, Label, Select, Textarea } from '@/components/ui/primitives';
-import { shipmentFormSchema, type ShipmentForm } from '@/lib/schemas';
+import { shipmentFormSchema, type ShipmentForm, type ShipmentFormInput } from '@/lib/schemas';
 
 interface Props { customers?: { id: string; name: string }[]; warehouses?: { id: string; name: string }[]; onSubmit: (v: ShipmentForm) => Promise<void>; serverError?: string | null }
 
 const defaultPromised = () => { const d = new Date(Date.now() + 24 * 3600_000); d.setMinutes(0, 0, 0); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); };
 
 export function ShipmentFormView({ customers, warehouses, onSubmit, serverError }: Props) {
-  const { register, control, handleSubmit, formState: { errors, isSubmitting } } = useForm<ShipmentForm>({
+  const { register, control, handleSubmit, formState: { errors, isSubmitting } } = useForm<ShipmentFormInput, unknown, ShipmentForm>({
     // Staff must choose a customer; customers create shipments for themselves.
     resolver: zodResolver(customers ? shipmentFormSchema.refine((v) => Boolean(v.customerId), { message: 'Select a customer', path: ['customerId'] }) : shipmentFormSchema),
     defaultValues: { priority: 'NORMAL', promisedBy: defaultPromised(), stops: [{ type: 'PICKUP', address: '' }, { type: 'DELIVERY', address: '' }] },
