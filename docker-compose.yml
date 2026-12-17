@@ -1,0 +1,111 @@
+# Local full stack: docker compose up --build   (web on http://localhost:3000)
+name: routesphere
+
+x-api-env: &api-env
+  NODE_ENV: production
+  DATABASE_URL: postgres://routesphere:${POSTGRES_PASSWORD:-routesphere-local}@postgres:5432/routesphere
+  REDIS_URL: redis://redis:6379
+  JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-local-dev-only-change-me-0123456789abcdef}
+  SERVICE_TOKEN: ${SERVICE_TOKEN:-local-service-token-change-me}
+  ROUTING_SERVICE_URL: http://routing:8000
+  TRACKING_SERVICE_URL: http://tracking:8000
+  CORS_ORIGINS: http://localhost:3000
+  AI_PROVIDER: ${AI_PROVIDER:-mock}
+  AI_BASE_URL: ${AI_BASE_URL:-}
+  AI_API_KEY: ${AI_API_KEY:-}
+  AI_MODEL: ${AI_MODEL:-mock-logistics-v1}
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: routesphere
+      POSTGRES_USER: routesphere
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-routesphere-local}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    networks: [backend]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U routesphere"], interval: 5s, timeout: 3s, retries: 20 }
+    deploy: { resources: { limits: { memory: 512m } } }
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--maxmemory", "64mb", "--maxmemory-policy", "noeviction"]
+    networks: [backend]
+    healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 5s, timeout: 3s, retries: 20 }
+    deploy: { resources: { limits: { memory: 128m } } }
+
+  # One-shot: migrations + synthetic seed. Safe to re-run (seed truncates demo data).
+  migrate:
+    build: ./apps/api
+    command: ["sh", "-c", "node src/lib/migrate.js && node src/seed.js"]
+    environment: { <<: *api-env, NODE_ENV: development }
+    depends_on: { postgres: { condition: service_healthy } }
+    networks: [backend]
+    restart: "no"
+
+  # One-shot: knowledge pipeline (chunk + embed the synthetic SOP dataset into pgvector).
+  knowledge:
+    build: ./services/tracking
+    command: ["python", "-m", "app.knowledge", "ingest", "--dir", "/data/knowledge"]
+    environment:
+      DATABASE_URL: postgresql://routesphere:${POSTGRES_PASSWORD:-routesphere-local}@postgres:5432/routesphere
+    volumes: ["./data/knowledge:/data/knowledge:ro"]
+    depends_on: { migrate: { condition: service_completed_successfully } }
+    networks: [backend]
+    restart: "no"
+
+  routing:
+    build: ./services/routing
+    environment: { SERVICE_TOKEN: "${SERVICE_TOKEN:-local-service-token-change-me}" }
+    networks: [backend]
+    deploy: { resources: { limits: { memory: 256m } } }
+
+  tracking:
+    build: ./services/tracking
+    environment:
+      DATABASE_URL: postgresql://routesphere:${POSTGRES_PASSWORD:-routesphere-local}@postgres:5432/routesphere
+      SERVICE_TOKEN: ${SERVICE_TOKEN:-local-service-token-change-me}
+      INGEST_KEY: ${INGEST_KEY:-local-ingest-key-change-me}
+    ports: ["8002:8000"] # exposed so the GPS simulator can post device events
+    depends_on: { migrate: { condition: service_completed_successfully } }
+    networks: [backend]
+    deploy: { resources: { limits: { memory: 256m } } }
+
+  api:
+    build: ./apps/api
+    environment: *api-env
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+      routing: { condition: service_healthy }
+      tracking: { condition: service_healthy }
+    ports: ["4000:4000"]
+    networks: [backend, frontend]
+    stop_grace_period: 15s
+    deploy: { resources: { limits: { memory: 384m } } }
+
+  worker:
+    build: ./apps/api
+    command: ["node", "src/worker.js"]
+    environment: *api-env
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    networks: [backend]
+    healthcheck: { disable: true }
+    stop_grace_period: 20s
+    deploy: { resources: { limits: { memory: 256m } } }
+
+  web:
+    build: { context: ./apps/web, args: { API_URL: "http://api:4000" } }
+    depends_on: { api: { condition: service_healthy } }
+    ports: ["3000:3000"]
+    networks: [frontend]
+    deploy: { resources: { limits: { memory: 384m } } }
+
+volumes:
+  pgdata:
+
+networks:
+  backend: { internal: false }
+  frontend: {}
