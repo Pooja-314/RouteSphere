@@ -1,0 +1,70 @@
+# Render Blueprint — free-tier adaptation (see docs/operations/free-tier-constraints.md).
+# Database: Neon Free (PostgreSQL + pgvector) — set DATABASE_URL manually (sync: false).
+# Render Free has no background workers, so the API runs the notification worker in-process.
+services:
+  - type: web
+    name: routesphere-api
+    runtime: node
+    plan: free
+    rootDir: apps/api
+    buildCommand: npm ci --omit=dev
+    startCommand: node src/server.js
+    healthCheckPath: /ready
+    envVars:
+      - { key: NODE_ENV, value: production }
+      - { key: DATABASE_URL, sync: false }
+      - { key: REDIS_URL, fromService: { type: keyvalue, name: routesphere-queue, property: connectionString } }
+      - { key: JWT_ACCESS_SECRET, generateValue: true }
+      - { key: SERVICE_TOKEN, sync: false }          # same value on api, routing, tracking
+      - { key: ROUTING_SERVICE_URL, sync: false }    # https://routesphere-routing.onrender.com
+      - { key: TRACKING_SERVICE_URL, sync: false }   # https://routesphere-tracking.onrender.com
+      - { key: CORS_ORIGINS, sync: false }           # https://routesphere-web.onrender.com
+      - { key: COOKIE_SECURE, value: "true" }
+      - { key: RUN_WORKER_IN_API, value: "true" }
+      - { key: MIGRATE_ON_START, value: "true" }
+      - { key: AI_PROVIDER, value: mock }            # or openai-compatible + AI_BASE_URL/AI_API_KEY (free tier provider)
+
+  - type: web
+    name: routesphere-web
+    runtime: node
+    plan: free
+    rootDir: apps/web
+    buildCommand: npm ci && npm run build && cp -r .next/static .next/standalone/.next/static
+    startCommand: node .next/standalone/server.js
+    healthCheckPath: /login
+    envVars:
+      - { key: API_URL, sync: false }                # https://routesphere-api.onrender.com (read at build time)
+      - { key: NEXT_TELEMETRY_DISABLED, value: "1" }
+
+  - type: web
+    name: routesphere-routing
+    runtime: python
+    plan: free
+    rootDir: services/routing
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - { key: PYTHON_VERSION, value: 3.13.1 }
+      - { key: SERVICE_TOKEN, sync: false }
+
+  - type: web
+    name: routesphere-tracking
+    runtime: python
+    plan: free
+    rootDir: services/tracking
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /ready
+    envVars:
+      - { key: PYTHON_VERSION, value: 3.13.1 }
+      - { key: DATABASE_URL, sync: false }           # Neon URL, postgresql:// scheme, sslmode=require
+      - { key: SERVICE_TOKEN, sync: false }
+      - { key: INGEST_KEY, sync: false }
+      - { key: DB_POOL_MAX, value: "3" }
+
+  - type: keyvalue
+    name: routesphere-queue
+    plan: free
+    ipAllowList: []    # only Render services may connect
+    maxmemoryPolicy: noeviction
