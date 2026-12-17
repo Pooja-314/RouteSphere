@@ -47,7 +47,8 @@ export function createApp() {
   app.get('/api/openapi.json', (_req, res) => res.json(openapi));
 
   const v1 = express.Router();
-  v1.use('/auth', limiter(config.NODE_ENV === 'test' ? 1000 : 20), auth);
+  v1.use('/auth/login', limiter(config.AUTH_RATE_LIMIT_PER_MIN)); // brute-force protection on credential checks
+  v1.use('/auth', limiter(config.NODE_ENV === 'test' ? 10000 : 120), auth);
   v1.use(limiter(config.NODE_ENV === 'test' ? 10000 : 300), authenticate);
   v1.use('/shipments', shipments);
   v1.use('/fleet', fleet);
