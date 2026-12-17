@@ -1,0 +1,5 @@
+# Route logic and AI behaviour need an explicit review.
+*                         @Pooja-314
+/services/routing/        @Pooja-314
+/apps/api/src/agent/      @Pooja-314
+/apps/api/prompts/        @Pooja-314

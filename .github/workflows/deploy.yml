@@ -1,0 +1,29 @@
+name: Deploy
+
+# Free-tier deployment: Render builds each service from this repo. This workflow only fires
+# Render deploy hooks after CI succeeds on main. Configure the hook URLs as repository secrets.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions: { contents: read }
+
+jobs:
+  deploy:
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Trigger Render deploy hooks
+        env:
+          HOOKS: ${{ secrets.RENDER_DEPLOY_HOOK_API }} ${{ secrets.RENDER_DEPLOY_HOOK_WEB }} ${{ secrets.RENDER_DEPLOY_HOOK_ROUTING }} ${{ secrets.RENDER_DEPLOY_HOOK_TRACKING }}
+        run: |
+          if [ -z "${HOOKS// }" ]; then echo "No deploy hooks configured; skipping."; exit 0; fi
+          for h in $HOOKS; do curl -fsS -X POST "$h" > /dev/null && echo "triggered"; done
+      - name: Smoke test
+        if: ${{ vars.API_PUBLIC_URL != '' }}
+        run: |
+          for i in $(seq 1 30); do curl -fsS "${{ vars.API_PUBLIC_URL }}/ready" && exit 0; sleep 20; done; exit 1
