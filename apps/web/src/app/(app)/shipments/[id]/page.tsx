@@ -1,0 +1,129 @@
+'use client';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ArrowLeft, FileText, Radio, Tag } from 'lucide-react';
+import Link from 'next/link';
+import { useParams } from 'next/navigation';
+import { useState } from 'react';
+import { toast } from 'sonner';
+import { DeliveryDialog } from '@/components/delivery-dialog';
+import { FleetMap } from '@/components/map';
+import { Button } from '@/components/ui/button';
+import { Dialog } from '@/components/ui/dialog';
+import { Badge, Card, CardContent, CardHeader, CardTitle, ErrorState, Input, PageHeader, Select, Skeleton, StatusBadge } from '@/components/ui/primitives';
+import { api, ApiError } from '@/lib/api';
+import { hasPermission, useAuth } from '@/lib/auth';
+import type { Stop } from '@/lib/types';
+import { fmtDateTime, fmtRelative, titleCase } from '@/lib/utils';
+
+interface Detail {
+  id: string; tracking_number: string; status: string; priority: string; description: string; weight_kg: number; promised_by: string; is_delayed: boolean; version: number;
+  customer: { name: string }; stops: Stop[]; history: { from_status: string; to_status: string; reason: string; created_at: string; actor: string }[];
+  assignment: { id: string; status: string; plate: string; driver_name: string } | null; proof: { recipient_name: string; file_name: string; file_mime: string; delivered_at: string; file_sha256: string } | null;
+  scans: { scan_type: string; created_at: string; warehouse: string }[];
+}
+interface Live { live: boolean; position?: { lat: number; lng: number; eventTime: string; isStale: boolean }; eta?: { etaMinutes: number; distanceKm: number; confidence: string; arrivalAt: string }; trackingUnavailable?: boolean; reason?: string }
+
+const SETTABLE: Record<string, string[]> = { FLEET_ADMIN: ['AT_WAREHOUSE', 'READY_FOR_DISPATCH', 'IN_TRANSIT', 'FAILED_DELIVERY'], DISPATCHER: ['AT_WAREHOUSE', 'READY_FOR_DISPATCH', 'IN_TRANSIT', 'FAILED_DELIVERY'], DRIVER: ['IN_TRANSIT', 'FAILED_DELIVERY'], WAREHOUSE_OPERATOR: ['AT_WAREHOUSE', 'READY_FOR_DISPATCH'], CUSTOMER: [] };
+
+export default function ShipmentDetail() {
+  const { id } = useParams<{ id: string }>();
+  const user = useAuth((s) => s.user);
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ['shipment', id], queryFn: () => api<{ data: Detail }>(`/shipments/${id}`) });
+  const live = useQuery({ queryKey: ['shipment-live', id], queryFn: () => api<{ data: Live }>(`/tracking/shipments/${id}`), refetchInterval: 10_000 });
+  const [status, setStatus] = useState('');
+  const [reason, setReason] = useState('');
+  const change = useMutation({
+    mutationFn: (body: object) => api(`/shipments/${id}/status`, { method: 'PATCH', body }),
+    onSuccess: () => { toast.success('Status updated'); setStatus(''); setReason(''); qc.invalidateQueries({ queryKey: ['shipment', id] }); },
+    onError: (e) => toast.error(e instanceof ApiError ? e.message : 'Update failed'),
+  });
+  const cancel = useMutation({
+    mutationFn: (r: string) => api(`/shipments/${id}/cancel`, { method: 'POST', body: { reason: r } }),
+    onSuccess: () => { toast.success('Shipment cancelled'); qc.invalidateQueries({ queryKey: ['shipment', id] }); },
+    onError: (e) => toast.error(e instanceof ApiError ? e.message : 'Cancel failed'),
+  });
+  const label = useMutation({ mutationFn: () => api<{ data: { zpl: string; barcodeSvg: string; provider: string } }>(`/shipments/${id}/label`) });
+  const openProof = async () => {
+    const res = await fetch(`/api/v1/deliveries/${id}/proof`, { headers: { Authorization: `Bearer ${useAuth.getState().accessToken}` } });
+    if (!res.ok) return toast.error('Could not load proof');
+    window.open(URL.createObjectURL(await res.blob()), '_blank', 'noopener');
+  };
+
+  if (q.isError) return <Card><ErrorState error={q.error} retry={q.refetch} /></Card>;
+  if (!q.data) return <div className="space-y-4"><Skeleton className="h-10 w-72" /><Skeleton className="h-96 w-full" /></div>;
+  const s = q.data.data;
+  const l = live.data?.data;
+  const options = (SETTABLE[user?.role ?? 'CUSTOMER'] ?? []).filter((o) => o !== s.status);
+  const markers = [
+    ...s.stops.map((st) => ({ id: st.id, lat: st.lat, lng: st.lng, label: `${st.sequence}. ${titleCase(st.stop_type)} · ${st.address}`, color: st.stop_type === 'PICKUP' ? '#7c3aed' : '#059669' })),
+    ...(l?.position ? [{ id: 'vehicle', lat: l.position.lat, lng: l.position.lng, label: `Vehicle · ${fmtRelative(l.position.eventTime)}${user?.role === 'CUSTOMER' ? ' (approximate)' : ''}`, color: '#1f57d6', radius: 10 }] : []),
+  ];
+
+  return (
+    <>
+      <Link href="/shipments" className="mb-3 inline-flex items-center gap-1 text-xs text-slate-500 hover:text-slate-800"><ArrowLeft className="size-3.5" /> Shipments</Link>
+      <PageHeader title={s.tracking_number} description={s.description} actions={<>
+        <Dialog title="Shipping label (mock provider)" description="Generated by the mock label service — not a carrier integration." trigger={<Button variant="secondary" onClick={() => label.mutate()}><Tag /> Label</Button>}>
+          {label.data ? <div className="space-y-3"><div className="rounded-lg border p-3" dangerouslySetInnerHTML={{ __html: label.data.data.barcodeSvg }} /><pre className="overflow-x-auto rounded bg-slate-900 p-3 text-xs text-slate-100">{label.data.data.zpl}</pre></div> : <Skeleton className="h-24" />}
+        </Dialog>
+        {hasPermission(user, 'shipment:cancel') && !['DELIVERED', 'CANCELLED', 'IN_TRANSIT', 'ASSIGNED'].includes(s.status) && (
+          <Button variant="destructive" loading={cancel.isPending} onClick={() => { const r = window.prompt('Cancellation reason'); if (r) cancel.mutate(r); }}>Cancel shipment</Button>
+        )}
+        {user?.role === 'DRIVER' && s.status === 'IN_TRANSIT' && <DeliveryDialog shipmentId={s.id} trackingNumber={s.tracking_number} />}
+      </>} />
+
+      <div className="mb-6 flex flex-wrap items-center gap-2"><StatusBadge status={s.status} /><StatusBadge status={s.priority} />{s.is_delayed && !['DELIVERED', 'CANCELLED'].includes(s.status) && <Badge tone="red">Delayed</Badge>}
+        <span className="text-xs text-slate-500">· {s.weight_kg} kg · promised {fmtDateTime(s.promised_by)} · customer {s.customer?.name}</span></div>
+
+      <div className="grid gap-6 xl:grid-cols-3">
+        <div className="space-y-6 xl:col-span-2">
+          <Card>
+            <CardHeader><CardTitle className="flex items-center gap-2"><Radio className="size-4 text-brand-600" /> Live tracking</CardTitle>
+              {l?.eta && <span className="text-xs text-slate-600">ETA <strong>{Math.round(l.eta.etaMinutes)} min</strong> · {l.eta.distanceKm} km · confidence {l.eta.confidence} <span className="text-slate-400">(estimate)</span></span>}</CardHeader>
+            <CardContent>
+              {l && !l.live && <p className="mb-3 text-xs text-slate-500">{l.trackingUnavailable ? `Live position unavailable: ${l.reason}. Shipment details are unaffected.` : 'Live tracking starts once the shipment is assigned to a vehicle.'}</p>}
+              <FleetMap height={340} markers={markers} lines={markers.length > 1 ? [{ id: 'stops', positions: s.stops.map((x) => [x.lat, x.lng] as [number, number]), color: '#94a3b8', dashed: true }] : []} />
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader><CardTitle>Stops</CardTitle></CardHeader>
+            <ol className="divide-y divide-slate-100">{s.stops.map((st) => (
+              <li key={st.id} className="flex items-start gap-3 px-5 py-3 text-sm">
+                <span className="grid size-6 shrink-0 place-items-center rounded-full bg-slate-100 text-xs font-semibold">{st.sequence}</span>
+                <div className="flex-1"><p className="font-medium">{st.address}</p><p className="text-xs text-slate-500">{titleCase(st.stop_type)}{st.window_start ? ` · window ${fmtDateTime(st.window_start)} – ${fmtDateTime(st.window_end)}` : ''}</p></div>
+                <StatusBadge status={st.status} />
+              </li>))}</ol>
+          </Card>
+        </div>
+        <div className="space-y-6">
+          {options.length > 0 && !['DELIVERED', 'CANCELLED'].includes(s.status) && (
+            <Card><CardHeader><CardTitle>Update status</CardTitle></CardHeader><CardContent className="space-y-3">
+              <Select aria-label="New status" value={status} onChange={(e) => setStatus(e.target.value)}><option value="">Choose status…</option>{options.map((o) => <option key={o} value={o}>{titleCase(o)}</option>)}</Select>
+              <Input aria-label="Reason" placeholder="Reason (optional)" value={reason} onChange={(e) => setReason(e.target.value)} />
+              <Button className="w-full" disabled={!status} loading={change.isPending} onClick={() => change.mutate({ status, reason: reason || undefined, version: s.version })}>Apply</Button>
+              <p className="text-[11px] text-slate-500">Transitions are validated by the server state machine.</p>
+            </CardContent></Card>
+          )}
+          {s.assignment && <Card><CardHeader><CardTitle>Assignment</CardTitle><StatusBadge status={s.assignment.status} /></CardHeader><CardContent className="text-sm"><p>{s.assignment.driver_name}</p><p className="text-slate-500">{s.assignment.plate}</p></CardContent></Card>}
+          {s.proof && (
+            <Card><CardHeader><CardTitle className="flex items-center gap-2"><FileText className="size-4" /> Proof of delivery</CardTitle></CardHeader><CardContent className="space-y-1 text-sm">
+              <p>Received by <strong>{s.proof.recipient_name}</strong></p><p className="text-xs text-slate-500">{fmtDateTime(s.proof.delivered_at)}</p>
+              <p className="truncate font-mono text-[11px] text-slate-400" title={s.proof.file_sha256}>sha256 {s.proof.file_sha256.slice(0, 16)}…</p>
+              <Button size="sm" variant="secondary" onClick={openProof}>View file</Button>
+            </CardContent></Card>
+          )}
+          <Card><CardHeader><CardTitle>Status history</CardTitle></CardHeader>
+            <ol className="relative space-y-4 p-5 before:absolute before:bottom-6 before:left-[27px] before:top-6 before:w-px before:bg-slate-200">
+              {s.history.map((h, i) => (
+                <li key={i} className="relative flex gap-3 pl-1"><span className="relative z-10 mt-1 size-3 rounded-full border-2 border-white bg-brand-500 ring-1 ring-brand-200" />
+                  <div><p className="text-sm font-medium">{titleCase(h.to_status)}</p><p className="text-xs text-slate-500">{fmtDateTime(h.created_at)}{h.actor ? ` · ${h.actor}` : ''}</p>{h.reason && <p className="text-xs text-slate-600">{h.reason}</p>}</div></li>
+              ))}
+              {s.scans.map((sc, i) => <li key={`scan-${i}`} className="relative flex gap-3 pl-1"><span className="relative z-10 mt-1 size-3 rounded-full border-2 border-white bg-violet-500" /><div><p className="text-sm">{titleCase(sc.scan_type)} scan</p><p className="text-xs text-slate-500">{sc.warehouse} · {fmtDateTime(sc.created_at)}</p></div></li>)}
+            </ol>
+          </Card>
+        </div>
+      </div>
+    </>
+  );
+}
