@@ -1,0 +1,12 @@
+# Default rules plus an allowlist for obviously fake, documented test/demo values.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Synthetic test fixtures and CI-only placeholders"
+paths = [
+  '''apps/api/tests/setup-env\.js''',
+  '''\.github/workflows/ci\.yml''',
+  '''\.env\.example''',
+  '''docker-compose\.yml''',
+]
