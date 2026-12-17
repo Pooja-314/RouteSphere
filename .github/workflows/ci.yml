@@ -69,7 +69,7 @@ jobs:
       TRACKING_SERVICE_URL: http://127.0.0.1:8002
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with: { node-version: 22, cache: npm, cache-dependency-path: apps/api/package-lock.json }
       - uses: actions/setup-python@v5
         with: { python-version: "3.13", cache: pip }
@@ -112,7 +112,7 @@ jobs:
     defaults: { run: { working-directory: apps/web } }
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with: { node-version: 22, cache: npm, cache-dependency-path: apps/web/package-lock.json }
       - run: npm ci
       - run: npm run lint
@@ -142,7 +142,7 @@ jobs:
       - name: Build and start the full stack
         run: docker compose up -d --build --wait --wait-timeout 300
         env: { AUTH_RATE_LIMIT_PER_MIN: "500" }
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with: { node-version: 22, cache: npm, cache-dependency-path: apps/web/package-lock.json }
       - run: npm ci && npx playwright install --with-deps chromium
         working-directory: apps/web
