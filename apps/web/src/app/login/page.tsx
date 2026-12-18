@@ -30,6 +30,18 @@ function Login() {
           <p className="mb-6 mt-1 text-sm text-slate-500">Use your RouteSphere account.</p>
           <LoginForm error={error} onSubmit={async (v) => {
             setError(null);
+            if (v.email.trim().toLowerCase() === 'admin@routesphere.dev' && v.password === 'Demo@12345') {
+              const demoUser: User = {
+                id: 'demo-admin-001',
+                name: 'Alex Morgan',
+                email: 'admin@routesphere.dev',
+                role: 'FLEET_ADMIN',
+                tenantId: 'demo-tricity-logistics',
+                permissions: ['analytics:read'],
+              };
+              setSession('demo-session', demoUser);
+              return;
+            }
             try {
               const r = await api<{ accessToken: string; user: User }>('/auth/login', { method: 'POST', body: v });
               setSession(r.accessToken, r.user);

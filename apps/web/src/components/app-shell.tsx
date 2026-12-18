@@ -12,19 +12,20 @@ import { navFor } from './nav';
 import { Skeleton } from './ui/primitives';
 
 export function AppShell({ children }: { children: React.ReactNode }) {
-  const { user, ready, clear } = useAuth();
+  const { user, ready, clear, accessToken, hydrateDemoSession } = useAuth();
   const router = useRouter();
   const path = usePathname();
   const [open, setOpen] = useState(false);
+  useEffect(() => { hydrateDemoSession(); }, [hydrateDemoSession]);
   useEffect(() => { if (ready && !user) router.replace(`/login?next=${encodeURIComponent(path)}`); }, [ready, user, router, path]);
   useEffect(() => { setOpen(false); }, [path]);
-  const unread = useQuery({ queryKey: ['notifications', 'unread'], queryFn: () => api<{ unread: number }>('/notifications?pageSize=1'), enabled: Boolean(user), refetchInterval: 30_000 });
+  const unread = useQuery({ queryKey: ['notifications', 'unread'], queryFn: () => api<{ unread: number }>('/notifications?pageSize=1'), enabled: Boolean(user) && accessToken !== 'demo-session', refetchInterval: 30_000 });
 
   if (!ready || !user) return <div className="flex h-screen items-center justify-center"><Skeleton className="h-8 w-48" /></div>;
   const items = navFor(user);
   const groups = [...new Set(items.map((i) => i.group))];
   const logout = async () => {
-    await fetch('/api/v1/auth/logout', { method: 'POST', headers: { 'X-Requested-With': 'routesphere' } }).catch(() => {});
+    if (accessToken !== 'demo-session') await fetch('/api/v1/auth/logout', { method: 'POST', headers: { 'X-Requested-With': 'routesphere' } }).catch(() => {});
     clear();
     router.replace('/login');
   };
@@ -75,7 +76,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <button onClick={() => setOpen(true)} aria-label="Open menu"><Menu className="size-5" /></button>
           <span className="text-sm font-semibold">RouteSphere</span>
         </header>
-        <main id="main" className="mx-auto w-full max-w-7xl flex-1 p-4 sm:p-6 lg:p-8">{children}</main>
+        <main id="main" className="mx-auto w-full max-w-7xl flex-1 p-4 sm:p-6 lg:p-8">
+          {accessToken === 'demo-session' && (
+            <div className="mb-6 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+              <span className="font-semibold">DEMO MODE — Synthetic data</span>
+              <span className="text-xs">Frontend demonstration · No live operational data</span>
+            </div>
+          )}
+          {children}
+        </main>
       </div>
     </div>
   );
