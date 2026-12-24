@@ -21,7 +21,7 @@
   "license": "ISC",
   "dependencies": {
     "bcryptjs": "^3.0.3",
-    "bullmq": "^6.7.15",
+    "bullmq": "^6.9.0",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.6",
     "express": "^4.22.3",
